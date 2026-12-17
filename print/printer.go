@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -145,8 +146,67 @@ func (p *Printer) EndBracket() {
 	p.stream.append("]")
 }
 
+// Print prints expr. If it calls custom functions defined in its query, their
+// definitions are printed first, so the output is a query that runs on its own.
 func (p *Printer) Print(expr ast.Expression) {
+	for _, definition := range calledDefinitions(expr) {
+		p.printDefinition(definition)
+	}
 	p.print(simplifyGroups(expr))
+}
+
+// calledDefinitions returns the custom function definitions that expr calls,
+// directly or through other definitions, in source order.
+func calledDefinitions(expr ast.Expression) []*ast.FunctionDefinition {
+	var definitions []*ast.FunctionDefinition
+	seen := map[*ast.FunctionDefinition]bool{}
+	pending := []ast.Expression{expr}
+	for len(pending) > 0 {
+		next := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		ast.Walk(next, func(e ast.Expression) bool {
+			if call, ok := e.(*ast.FunctionCall); ok && call.Definition != nil && !seen[call.Definition] {
+				seen[call.Definition] = true
+				definitions = append(definitions, call.Definition)
+				pending = append(pending, call.Definition.Body)
+			}
+			return true
+		})
+	}
+	sort.SliceStable(definitions, func(i, j int) bool {
+		return definitions[i].Pos.Start < definitions[j].Pos.Start
+	})
+	return definitions
+}
+
+func (p *Printer) printDefinition(definition *ast.FunctionDefinition) {
+	stream := p.stream
+	stream.append("fn ")
+	if definition.ID.Namespace != "" {
+		stream.append(definition.ID.Namespace)
+		stream.append("::")
+	}
+	stream.append(definition.ID.Name)
+	stream.append("(")
+	// The parser allows one parameter today; the separator is for when it
+	// allows more.
+	for i, parameter := range definition.Parameters {
+		if i > 0 {
+			stream.append(", ")
+		}
+		stream.append("$")
+		stream.append(parameter.Name)
+	}
+	stream.append(") = ")
+	// Not simplified: Transform turns FunctionParam pointers into values,
+	// which Walk does not handle.
+	p.print(definition.Body)
+	stream.append(";")
+	if p.Pretty {
+		stream.newLine()
+	} else {
+		stream.append(" ")
+	}
 }
 
 func (p *Printer) print(expr ast.Expression) {
@@ -358,6 +418,13 @@ func (p *Printer) print(expr ast.Expression) {
 	case *ast.Param:
 		stream.append("$")
 		stream.append(e.Name)
+	case *ast.FunctionParam:
+		if e.Definition == nil {
+			p.unhandled(expr)
+			return
+		}
+		stream.append("$")
+		stream.append(e.Definition.Name)
 	case nil:
 	default:
 		p.unhandled(expr)

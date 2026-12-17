@@ -29,7 +29,7 @@ func Walk(expr Expression, visitor func(Expression) bool) bool {
 	switch e := expr.(type) {
 	case *Everything, *This, *Ellipsis, *Parent, *StringLiteral,
 		*FloatLiteral, *BooleanLiteral, *IntegerLiteral, *NullLiteral, *Attribute,
-		*Param, *FunctionParam:
+		*Param, *FunctionParam, FunctionParam:
 		return true
 	case *ArrayTraversal:
 		if e.Expr == nil {

@@ -77,6 +77,13 @@ type FunctionCall struct {
 	Pos       Position
 	Name      string
 	Arguments []Expression
+	// Definition is the custom function this calls, if the query defines it.
+	// The printer uses it to print the definition with the query.
+	// Walk, Equal and Transform don't enter it. Transform keeps the pointer,
+	// so a transformed query prints its definitions as parsed, the same ones
+	// the parser put in the WithFunctions map. A recursive function makes the
+	// tree cyclic through this field.
+	Definition *FunctionDefinition
 }
 
 // BinaryOperator represents two expressions joint with an operator
