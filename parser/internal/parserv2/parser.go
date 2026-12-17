@@ -44,6 +44,7 @@ type parser struct {
 		n   int       // buffer size (max=1)
 	}
 	functions          map[ast.FunctionID]*ast.FunctionDefinition
+	definitions        map[ast.FunctionID]*ast.FunctionDefinition
 	functionParameters []*ast.FunctionParamDefinition
 }
 
@@ -56,7 +57,8 @@ func newParser(src string, opts ...Option) *parser {
 	p := &parser{
 		tk:  tokenizer.New(src),
 		src: src, params: groq.Params{},
-		functions: make(map[ast.FunctionID]*ast.FunctionDefinition),
+		functions:   make(map[ast.FunctionID]*ast.FunctionDefinition),
+		definitions: make(map[ast.FunctionID]*ast.FunctionDefinition),
 	}
 	for _, o := range opts {
 		o(p)
@@ -825,7 +827,31 @@ func (p *parser) parse() (ast.Expression, error) {
 			p.makeSpotPos(pos))
 
 	}
+	p.linkDefinitions(result)
 	return result, nil
+}
+
+// linkDefinitions points each call to a custom function the query defines at
+// its definition, in the query and in the definitions' bodies. A definition
+// can call one defined after it, so this runs once all are parsed. When a
+// function is defined more than once, calls get the last definition, the one
+// the functions map keeps.
+func (p *parser) linkDefinitions(expr ast.Expression) {
+	if len(p.definitions) == 0 {
+		return
+	}
+	link := func(e ast.Expression) bool {
+		if call, ok := e.(*ast.FunctionCall); ok {
+			if definition, ok := p.definitions[ast.FunctionID{Namespace: call.Namespace, Name: call.Name}]; ok {
+				call.Definition = definition
+			}
+		}
+		return true
+	}
+	ast.Walk(expr, link)
+	for _, definition := range p.definitions {
+		ast.Walk(definition.Body, link)
+	}
 }
 
 func (p *parser) parseFunctionDefinitions() error {
@@ -836,6 +862,7 @@ func (p *parser) parseFunctionDefinitions() error {
 			if err != nil {
 				return err
 			}
+			p.definitions[function.GetID()] = function
 			if p.functions != nil {
 				p.functions[function.GetID()] = function
 			}

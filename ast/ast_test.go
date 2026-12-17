@@ -282,3 +282,10 @@ func TestAST_ValidateParentAccess(t *testing.T) {
 
 	assert.Error(t, ast.ValidateParentAccess(invalid_parentReachesOutsideOfScope))
 }
+
+func TestAST_WalkFunctionParamValue(t *testing.T) {
+	var param ast.Expression = ast.FunctionParam{Definition: &ast.FunctionParamDefinition{Name: "x"}}
+	assert.NotPanics(t, func() {
+		assert.True(t, ast.Walk(param, func(ast.Expression) bool { return true }))
+	})
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	groq "github.com/sanity-io/go-groq"
 	"github.com/sanity-io/go-groq/ast"
 	"github.com/sanity-io/go-groq/parser"
 	"github.com/sanity-io/go-groq/print"
@@ -182,6 +183,26 @@ func TestPrintCustomFunctionDefinitions(t *testing.T) {
 			query: `string::startsWith(name, "a")`,
 			want:  `string::startsWith(name, "a")`,
 		},
+		{
+			name:  "function defined twice prints the last definition",
+			query: `fn a::f($x) = $x{name}; fn a::f($x) = $x{title}; a::f(@)`,
+			want:  `fn a::f($x) = $x {title}; a::f(@)`,
+		},
+		{
+			name:  "definition called directly and through another prints once",
+			query: `fn a::f($x) = $x{name}; fn a::g($x) = a::f($x); [a::f(@), a::g(@)]`,
+			want:  `fn a::f($x) = $x {name}; fn a::g($x) = a::f($x); [a::f(@), a::g(@)]`,
+		},
+		{
+			name:  "self-recursive definition",
+			query: `fn a::f($x) = a::f($x); a::f(@)`,
+			want:  `fn a::f($x) = a::f($x); a::f(@)`,
+		},
+		{
+			name:  "mutually recursive definitions",
+			query: `fn a::f($x) = a::g($x); fn a::g($x) = a::f($x); a::f(@)`,
+			want:  `fn a::f($x) = a::g($x); fn a::g($x) = a::f($x); a::f(@)`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -213,6 +234,10 @@ func TestPrintCustomFunctionsRoundTrip(t *testing.T) {
 		{"array body", `fn a::f($x) = $x[]{name}; a::f(*[_type == "post"])`},
 		{"dereferencing body", `fn a::f($x) = $x->{name}; a::f(author)`},
 		{"multi-byte literals", `fn custom::label($x) = $x{"label": "Grüße 世界 👋"}; custom::label(*[name == "é"][0])`},
+		{"definition called directly and through another", `fn a::f($x) = $x{name}; fn a::g($x) = a::f($x); [a::f(@), a::g(@)]`},
+		{"self-recursive definition", `fn a::f($x) = $x{"child": a::f($x.child)}; a::f(@)`},
+		{"mutually recursive definitions", `fn a::f($x) = a::g($x); fn a::g($x) = $x{"f": a::f($x)}; a::f(@)`},
+		{"query parameter", `fn a::f($x) = $x{name}; a::f(*[_id == $id][0])`},
 	}
 
 	for _, tt := range tests {
@@ -221,29 +246,89 @@ func TestPrintCustomFunctionsRoundTrip(t *testing.T) {
 			if pretty {
 				mode = "pretty"
 			}
-			t.Run(tt.name+"/"+mode, func(t *testing.T) {
-				definitions := map[ast.FunctionID]*ast.FunctionDefinition{}
-				original, err := parser.Parse(tt.query, parser.WithFunctions(definitions))
-				require.NoError(t, err)
-
-				printed, err := print.Stringify(original, pretty, false)
-				require.NoError(t, err)
-				reparsedDefinitions := map[ast.FunctionID]*ast.FunctionDefinition{}
-				reparsed, err := parser.Parse(printed, parser.WithFunctions(reparsedDefinitions))
-				require.NoError(t, err, printed)
-
-				assert.True(t, original.Equal(reparsed), printed)
-				require.Len(t, reparsedDefinitions, len(definitions), printed)
-				for id, definition := range definitions {
-					reparsedDefinition := reparsedDefinitions[id]
-					require.NotNil(t, reparsedDefinition, "%s missing from %s", id, printed)
-					assert.True(t, definition.Body.Equal(reparsedDefinition.Body), printed)
-					require.Len(t, reparsedDefinition.Parameters, len(definition.Parameters), printed)
-					for i, parameter := range definition.Parameters {
-						assert.Equal(t, parameter.Name, reparsedDefinition.Parameters[i].Name, printed)
-					}
+			for _, paramNodes := range []bool{false, true} {
+				name := tt.name + "/" + mode
+				if paramNodes {
+					name += "/param nodes"
 				}
-			})
+				t.Run(name, func(t *testing.T) {
+					parse := func(query string, definitions map[ast.FunctionID]*ast.FunctionDefinition) (ast.Expression, error) {
+						options := []parser.Option{parser.WithFunctions(definitions)}
+						if paramNodes {
+							options = append(options, parser.WithParamNodes())
+						} else {
+							options = append(options, parser.WithParams(groq.Params{"id": "a"}))
+						}
+						return parser.Parse(query, options...)
+					}
+					definitions := map[ast.FunctionID]*ast.FunctionDefinition{}
+					original, err := parse(tt.query, definitions)
+					require.NoError(t, err)
+
+					printed, err := print.Stringify(original, pretty, false)
+					require.NoError(t, err)
+					reparsedDefinitions := map[ast.FunctionID]*ast.FunctionDefinition{}
+					reparsed, err := parse(printed, reparsedDefinitions)
+					require.NoError(t, err, printed)
+
+					assert.True(t, original.Equal(reparsed), printed)
+					require.Len(t, reparsedDefinitions, len(definitions), printed)
+					for id, definition := range definitions {
+						reparsedDefinition := reparsedDefinitions[id]
+						require.NotNil(t, reparsedDefinition, "%s missing from %s", id, printed)
+						assert.True(t, definition.Body.Equal(reparsedDefinition.Body), printed)
+						require.Len(t, reparsedDefinition.Parameters, len(definition.Parameters), printed)
+						for i, parameter := range definition.Parameters {
+							assert.Equal(t, parameter.Name, reparsedDefinition.Parameters[i].Name, printed)
+						}
+					}
+				})
+			}
 		}
 	}
+}
+
+func TestPrintFunctionParamWithoutDefinition(t *testing.T) {
+	_, err := print.Stringify(&ast.FunctionParam{}, false, false)
+	assert.Error(t, err)
+}
+
+// TestPrintTransformedQueryPrintsDefinitionsAsParsed checks that transforming
+// a query leaves the definitions it calls as parsed, so the printed definitions
+// are the ones in the WithFunctions map, which the query runs with.
+func TestPrintTransformedQueryPrintsDefinitionsAsParsed(t *testing.T) {
+	definitions := map[ast.FunctionID]*ast.FunctionDefinition{}
+	expr, err := parser.Parse(`fn a::f($x) = $x[_type == "post"]{name}; a::f(*[_type == "post"])`, parser.WithFunctions(definitions))
+	require.NoError(t, err)
+
+	// Rewrite "post" to "page" wherever Transform visits: the query, not the body.
+	transformed := ast.Transform(expr, func(e ast.Expression) ast.Expression {
+		if s, ok := e.(*ast.StringLiteral); ok && s.Value == "post" {
+			return &ast.StringLiteral{Pos: s.Pos, Value: "page"}
+		}
+		return e
+	})
+	printed, err := print.Stringify(transformed, false, false)
+	require.NoError(t, err)
+	assert.Contains(t, printed, `a::f(*[_type == "page"])`)
+
+	reparsedDefinitions := map[ast.FunctionID]*ast.FunctionDefinition{}
+	reparsed, err := parser.Parse(printed, parser.WithFunctions(reparsedDefinitions))
+	require.NoError(t, err, printed)
+	assert.True(t, transformed.Equal(reparsed), printed)
+	id := ast.FunctionID{Namespace: "a", Name: "f"}
+	require.Contains(t, reparsedDefinitions, id, printed)
+	assert.True(t, definitions[id].Body.Equal(reparsedDefinitions[id].Body), printed)
+}
+
+// TestPrintFunctionParamValuePrintsName checks that a FunctionParam value, not
+// a pointer, prints as $name like a pointer does.
+func TestPrintFunctionParamValuePrintsName(t *testing.T) {
+	var printed string
+	var err error
+	require.NotPanics(t, func() {
+		printed, err = print.Stringify(ast.FunctionParam{Definition: &ast.FunctionParamDefinition{Name: "x"}}, false, false)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "$x", printed)
 }
