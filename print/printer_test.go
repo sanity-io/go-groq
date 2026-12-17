@@ -194,6 +194,11 @@ func TestPrintCustomFunctionDefinitions(t *testing.T) {
 			want:  `fn a::f($x) = $x {name}; fn a::g($x) = a::f($x); [a::f(@), a::g(@)]`,
 		},
 		{
+			name:  "redundant parentheses in the body",
+			query: `fn a::f($x) = ($x{name}); a::f(@)`,
+			want:  `fn a::f($x) = $x {name}; a::f(@)`,
+		},
+		{
 			name:  "self-recursive definition",
 			query: `fn a::f($x) = a::f($x); a::f(@)`,
 			want:  `fn a::f($x) = a::f($x); a::f(@)`,

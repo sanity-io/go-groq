@@ -206,7 +206,7 @@ func (fp FunctionParam) GetPos() Position {
 }
 
 func (fp FunctionParam) Transform(f TransformFunc) Expression {
-	return f(fp)
+	return f(&fp)
 }
 
 func (fp FunctionParam) Equal(e Expression) bool {

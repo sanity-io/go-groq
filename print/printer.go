@@ -198,9 +198,7 @@ func (p *Printer) printDefinition(definition *ast.FunctionDefinition) {
 		stream.append(parameter.Name)
 	}
 	stream.append(") = ")
-	// Not simplified: Transform turns FunctionParam pointers into values,
-	// which Walk does not handle.
-	p.print(definition.Body)
+	p.print(simplifyGroups(definition.Body))
 	stream.append(";")
 	if p.Pretty {
 		stream.newLine()

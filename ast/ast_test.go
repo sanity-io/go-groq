@@ -289,3 +289,15 @@ func TestAST_WalkFunctionParamValue(t *testing.T) {
 		assert.True(t, ast.Walk(param, func(ast.Expression) bool { return true }))
 	})
 }
+
+func TestAST_TransformKeepsFunctionParamPointer(t *testing.T) {
+	definition := &ast.FunctionParamDefinition{Name: "x"}
+	var param ast.Expression = &ast.FunctionParam{Definition: definition}
+
+	out := ast.Transform(param, func(e ast.Expression) ast.Expression { return e })
+
+	transformed, ok := out.(*ast.FunctionParam)
+	if assert.True(t, ok, "got %T", out) {
+		assert.Same(t, definition, transformed.Definition)
+	}
+}
