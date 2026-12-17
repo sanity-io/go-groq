@@ -152,3 +152,98 @@ func simplifyGroups(expr ast.Expression) ast.Expression {
 		return e
 	})
 }
+
+// TestPrintCustomFunctionDefinitions checks that a query defining custom
+// functions prints with the definitions its calls use, so the output is a
+// query that runs on its own.
+func TestPrintCustomFunctionDefinitions(t *testing.T) {
+	tests := []struct {
+		name, query, want string
+		paramNodes        bool
+	}{
+		{
+			name:  "one definition",
+			query: `fn custom::name($x) = $x{name}; custom::name(*[_id == "a"][0])`,
+			want:  `fn custom::name($x) = $x {name}; custom::name(*[_id == "a"][0])`,
+		},
+		{
+			name:       "one definition, with param nodes",
+			query:      `fn custom::name($x) = $x{name}; custom::name(*[_id == $id][0])`,
+			want:       `fn custom::name($x) = $x {name}; custom::name(*[_id == $id][0])`,
+			paramNodes: true,
+		},
+		{
+			name:  "unused definition",
+			query: `fn a::f($x) = $x{name}; fn a::unused($x) = $x{title}; a::f(@)`,
+			want:  `fn a::f($x) = $x {name}; a::f(@)`,
+		},
+		{
+			name:  "built-in namespaced function",
+			query: `string::startsWith(name, "a")`,
+			want:  `string::startsWith(name, "a")`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options := []parser.Option{parser.WithFunctions(map[ast.FunctionID]*ast.FunctionDefinition{})}
+			if tt.paramNodes {
+				options = append(options, parser.WithParamNodes())
+			}
+			expr, err := parser.Parse(tt.query, options...)
+			require.NoError(t, err)
+
+			printed, err := print.Stringify(expr, false, false)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, printed)
+		})
+	}
+}
+
+// TestPrintCustomFunctionsRoundTrip checks that printing a query with custom
+// functions and parsing the output gives the same query and definitions.
+func TestPrintCustomFunctionsRoundTrip(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{"one definition", `fn custom::name($x) = $x{name}; custom::name(*[_id == "a"][0])`},
+		{"several definitions", `fn a::f($x) = $x{name}; fn b::g($y) = $y->{title}; [a::f(@), b::g(@)]`},
+		{"definition calling an earlier one", `fn a::f($x) = $x{name}; fn a::g($x) = $x{"f": a::f(@)}; a::g(*[0])`},
+		{"definition calling a later one", `fn a::g($x) = $x{"f": a::f(@)}; fn a::f($x) = $x{name}; a::g(*[0])`},
+		{"array body", `fn a::f($x) = $x[]{name}; a::f(*[_type == "post"])`},
+		{"dereferencing body", `fn a::f($x) = $x->{name}; a::f(author)`},
+		{"multi-byte literals", `fn custom::label($x) = $x{"label": "Grüße 世界 👋"}; custom::label(*[name == "é"][0])`},
+	}
+
+	for _, tt := range tests {
+		for _, pretty := range []bool{false, true} {
+			mode := "compact"
+			if pretty {
+				mode = "pretty"
+			}
+			t.Run(tt.name+"/"+mode, func(t *testing.T) {
+				definitions := map[ast.FunctionID]*ast.FunctionDefinition{}
+				original, err := parser.Parse(tt.query, parser.WithFunctions(definitions))
+				require.NoError(t, err)
+
+				printed, err := print.Stringify(original, pretty, false)
+				require.NoError(t, err)
+				reparsedDefinitions := map[ast.FunctionID]*ast.FunctionDefinition{}
+				reparsed, err := parser.Parse(printed, parser.WithFunctions(reparsedDefinitions))
+				require.NoError(t, err, printed)
+
+				assert.True(t, original.Equal(reparsed), printed)
+				require.Len(t, reparsedDefinitions, len(definitions), printed)
+				for id, definition := range definitions {
+					reparsedDefinition := reparsedDefinitions[id]
+					require.NotNil(t, reparsedDefinition, "%s missing from %s", id, printed)
+					assert.True(t, definition.Body.Equal(reparsedDefinition.Body), printed)
+					require.Len(t, reparsedDefinition.Parameters, len(definition.Parameters), printed)
+					for i, parameter := range definition.Parameters {
+						assert.Equal(t, parameter.Name, reparsedDefinition.Parameters[i].Name, printed)
+					}
+				}
+			})
+		}
+	}
+}
